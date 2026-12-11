@@ -1,13 +1,10 @@
 package com.example.ui.screens
 
 import android.graphics.drawable.BitmapDrawable
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,19 +56,15 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -91,14 +84,13 @@ import com.example.data.MediaKind
 import com.example.data.formatDuration
 import com.example.player.EqualizerUiState
 import com.example.ui.components.AnimatedEqualizerBars
+import com.example.ui.components.InteractiveWaveformScrubber
 import com.example.ui.components.WaviorHairlineDivider
 import com.example.ui.theme.LocalWaviorColors
 import com.example.ui.theme.WaviorBadgeMonoStyle
 import com.example.ui.theme.WaviorTabularTimerStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlin.math.abs
-import kotlin.math.sin
 
 private enum class NowPlayingSubSheet { NONE, EQUALIZER, SLEEP_TIMER, QUEUE }
 
@@ -111,6 +103,7 @@ fun NowPlayingSheet(
     val colors = LocalWaviorColors.current
     val context = LocalContext.current
     val playbackState by viewModel.playerManager.playbackState.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
     val active = playbackState.activeMedia ?: return
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -287,18 +280,21 @@ fun NowPlayingSheet(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
-                // Custom Interactive Waveform Scrubber (Compose Canvas)
+                // Custom Interactive Audio Waveform Scrubber (real waveform extraction + live timestamp tooltip)
                 InteractiveWaveformScrubber(
                     trackSeed = active.uri,
                     progressFraction = playbackState.progressFraction,
                     positionMs = playbackState.positionMs,
                     durationMs = playbackState.durationMs,
-                    onSeekTo = { targetMs -> viewModel.playerManager.seekTo(targetMs) }
+                    isPlaying = playbackState.isPlaying,
+                    seekIntervalSeconds = settings.seekIntervalSeconds,
+                    onSeekTo = { targetMs -> viewModel.playerManager.seekTo(targetMs) },
+                    onSeekBy = { deltaMs -> viewModel.playerManager.seekBy(deltaMs) }
                 )
 
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(20.dp))
 
                 // Transport Controls: Shuffle, Previous, Play/Pause, Next, Repeat
                 Row(
@@ -683,130 +679,6 @@ fun NowPlayingSheet(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-fun InteractiveWaveformScrubber(
-    trackSeed: String,
-    progressFraction: Float,
-    positionMs: Long,
-    durationMs: Long,
-    onSeekTo: (Long) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = LocalWaviorColors.current
-    var isDragging by remember { mutableStateOf(false) }
-    var dragFraction by remember { mutableFloatStateOf(progressFraction) }
-
-    val amplitudes = remember(trackSeed) {
-        val hash = abs(trackSeed.hashCode()).coerceAtLeast(1)
-        List(56) { i ->
-            val wave1 = sin((i * 0.37f) + (hash % 17)) * 0.35f
-            val wave2 = sin((i * 0.89f) + (hash % 31)) * 0.25f
-            val envelope = sin((i.toFloat() / 55f) * Math.PI).toFloat() * 0.35f
-            (0.45f + wave1 + wave2 + envelope).coerceIn(0.16f, 1.0f)
-        }
-    }
-
-    val effectiveFraction = if (isDragging) dragFraction else progressFraction.coerceIn(0f, 1f)
-    val effectivePosMs = if (isDragging && durationMs > 0L) (dragFraction * durationMs).toLong() else positionMs
-
-    Column(modifier = modifier.fillMaxWidth()) {
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(62.dp)
-                .pointerInput(durationMs) {
-                    detectTapGestures { offset ->
-                        val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        if (durationMs > 0L) {
-                            onSeekTo((frac * durationMs).toLong())
-                        }
-                    }
-                }
-                .pointerInput(durationMs) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { offset ->
-                            isDragging = true
-                            dragFraction = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        },
-                        onHorizontalDrag = { change, _ ->
-                            change.consume()
-                            dragFraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        },
-                        onDragEnd = {
-                            isDragging = false
-                            if (durationMs > 0L) {
-                                onSeekTo((dragFraction * durationMs).toLong())
-                            }
-                        },
-                        onDragCancel = { isDragging = false }
-                    )
-                }
-                .testTag("waveform_scrubber")
-        ) {
-            val count = amplitudes.size
-            val totalWidth = size.width
-            val step = totalWidth / count
-            val barWidth = (step * 0.56f).coerceAtLeast(2.dp.toPx())
-            val playedX = totalWidth * effectiveFraction
-
-            val activeBrush = Brush.verticalGradient(
-                colors = listOf(colors.accentCyan, colors.accentIndigo)
-            )
-            val inactiveColor = Color(0xFF2B3245)
-
-            amplitudes.forEachIndexed { idx, amp ->
-                val x = idx * step + (step - barWidth) / 2f
-                val barHeight = (size.height * amp).coerceAtLeast(6.dp.toPx())
-                val top = (size.height - barHeight) / 2f
-                val isPlayed = (x + barWidth / 2f) <= playedX
-                val corner = CornerRadius(barWidth / 2f, barWidth / 2f)
-
-                if (isPlayed) {
-                    drawRoundRect(
-                        brush = activeBrush,
-                        topLeft = Offset(x, top),
-                        size = Size(barWidth, barHeight),
-                        cornerRadius = corner
-                    )
-                } else {
-                    drawRoundRect(
-                        color = inactiveColor,
-                        topLeft = Offset(x, top),
-                        size = Size(barWidth, barHeight),
-                        cornerRadius = corner
-                    )
-                }
-            }
-
-            // Luminous playhead needle
-            drawLine(
-                color = Color.White,
-                start = Offset(playedX, 2.dp.toPx()),
-                end = Offset(playedX, size.height - 2.dp.toPx()),
-                strokeWidth = 2.dp.toPx()
-            )
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = formatDuration(effectivePosMs),
-                style = WaviorTabularTimerStyle,
-                color = colors.accentCyan
-            )
-            Text(
-                text = formatDuration(durationMs),
-                style = WaviorTabularTimerStyle,
-                color = colors.textMuted
-            )
         }
     }
 }
