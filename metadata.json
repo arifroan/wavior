@@ -1,0 +1,6 @@
+{
+  "name": "Wavior",
+  "description": "Flagship borderless OLED offline & network Video and Music Player powered by AndroidX Media3, Room, and Material 3 Adaptive.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

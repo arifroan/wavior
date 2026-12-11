@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">Wavior</string>
+    <string name="nav_videos">Videos</string>
+    <string name="nav_music">Music</string>
+    <string name="nav_stream">Stream</string>
+    <string name="nav_settings">Settings</string>
+    <string name="permission_title">Unlock Your Local Library</string>
+    <string name="permission_body">Wavior indexes device videos and music locally for instant offline playback, resume tracking, and background audio. You can also explore the built-in Demo Catalog or stream URLs anytime.</string>
+    <string name="permission_grant">Grant Media Access</string>
+    <string name="permission_skip">Continue with Demo &amp; Streams</string>
+    <string name="search_videos_hint">Search videos or folders…</string>
+    <string name="search_music_hint">Search songs, albums, artists…</string>
+    <string name="stream_url_hint">Paste .mp4, .mkv, .m3u8, .mpd, or audio URL</string>
+    <string name="audio_only_mode">Audio Only</string>
+    <string name="playback_notification_channel">Wavior Playback</string>
+</resources>
