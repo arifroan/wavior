@@ -77,3 +77,5 @@ jobs:
             --title "Wavior 1.0.0 (Build ${RUN_NUMBER})" \
             --notes "Automated debug APK build from commit ${GITHUB_SHA:0:7}. This APK is debug-signed for testing." \
             --verify-tag || gh release upload "$TAG" app/build/outputs/apk/debug/app-debug.apk --clobber
+
+# Trigger a fresh CI run on the default branch.
