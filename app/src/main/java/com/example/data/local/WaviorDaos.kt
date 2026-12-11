@@ -40,6 +40,9 @@ interface PlaylistDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTrack(track: PlaylistTrackEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTracks(tracks: List<PlaylistTrackEntity>)
+
     @Query("DELETE FROM playlist_tracks WHERE id = :entryId")
     suspend fun removeTrack(entryId: Long)
 }
@@ -81,4 +84,43 @@ interface NetworkShareDao {
 
     @Query("DELETE FROM network_shares WHERE id = :id")
     suspend fun deleteShare(id: Long)
+}
+
+@Dao
+interface ImportedPlaylistDao {
+    @Transaction
+    @Query("SELECT * FROM imported_playlists ORDER BY updatedAt DESC")
+    fun observeImportedPlaylists(): Flow<List<ImportedPlaylistWithItems>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPlaylist(playlist: ImportedPlaylistEntity): Long
+
+    @Query("UPDATE imported_playlists SET name = :name, updatedAt = :updatedAt WHERE id = :playlistId")
+    suspend fun renamePlaylist(playlistId: Long, name: String, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE imported_playlists SET format = :format, updatedAt = :updatedAt WHERE id = :playlistId")
+    suspend fun updatePlaylistMeta(playlistId: Long, format: String, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM imported_playlists WHERE id = :playlistId")
+    suspend fun deletePlaylist(playlistId: Long)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertItems(items: List<ImportedPlaylistItemEntity>)
+
+    @Query("DELETE FROM imported_playlist_items WHERE playlistId = :playlistId")
+    suspend fun clearItemsForPlaylist(playlistId: Long)
+
+    @Query("DELETE FROM imported_playlist_items WHERE id = :itemId")
+    suspend fun deleteItem(itemId: Long)
+
+    @Transaction
+    suspend fun replacePlaylistItems(
+        playlistId: Long,
+        format: String,
+        items: List<ImportedPlaylistItemEntity>
+    ) {
+        clearItemsForPlaylist(playlistId)
+        insertItems(items)
+        updatePlaylistMeta(playlistId, format)
+    }
 }

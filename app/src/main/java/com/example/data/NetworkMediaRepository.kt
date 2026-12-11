@@ -64,10 +64,15 @@ class NetworkMediaRepository(
         }.getOrNull()
     }
 
-    suspend fun parseRemoteM3u(url: String): Result<List<M3uChannel>> = withContext(Dispatchers.IO) {
+    suspend fun parseRemotePlaylist(
+        url: String,
+        localAudioIndex: List<AudioTrack> = emptyList(),
+        localVideoIndex: List<VideoItem> = emptyList()
+    ): Result<ParsedPlaylistResult> = withContext(Dispatchers.IO) {
         runCatching {
+            val trimmed = url.trim()
             val request = Request.Builder()
-                .url(url.trim())
+                .url(trimmed)
                 .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36")
                 .build()
             okHttpClient.newCall(request).execute().use { response ->
@@ -75,56 +80,51 @@ class NetworkMediaRepository(
                     error("HTTP ${response.code} fetching playlist")
                 }
                 val content = response.body?.string().orEmpty()
-                parseM3uContent(content, baseUrl = url.trim())
+                PlaylistFileParser.parse(
+                    rawText = content,
+                    fileNameOrUrl = trimmed,
+                    baseUrl = trimmed,
+                    localAudioIndex = localAudioIndex,
+                    localVideoIndex = localVideoIndex
+                )
             }
         }
     }
 
-    suspend fun parseLocalM3u(uri: Uri): Result<List<M3uChannel>> = withContext(Dispatchers.IO) {
+    suspend fun parseLocalPlaylist(
+        uri: Uri,
+        fileName: String? = null,
+        localAudioIndex: List<AudioTrack> = emptyList(),
+        localVideoIndex: List<VideoItem> = emptyList()
+    ): Result<ParsedPlaylistResult> = withContext(Dispatchers.IO) {
         runCatching {
             val content = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use {
                 it.readText()
             } ?: error("Unable to open playlist file")
-            parseM3uContent(content, baseUrl = null)
+            PlaylistFileParser.parse(
+                rawText = content,
+                fileNameOrUrl = fileName ?: uri.lastPathSegment,
+                baseUrl = null,
+                localAudioIndex = localAudioIndex,
+                localVideoIndex = localVideoIndex
+            )
         }
     }
 
-    fun parseM3uContent(rawText: String, baseUrl: String? = null): List<M3uChannel> {
-        val channels = mutableListOf<M3uChannel>()
-        val lines = rawText.lines().map { it.trim() }.filter { it.isNotEmpty() }
-        var pendingTitle: String? = null
-        var pendingGroup = "General"
-        var pendingLogo: String? = null
-
-        val logoRegex = Regex("""tvg-logo="([^"]+)"""")
-        val groupRegex = Regex("""group-title="([^"]+)"""")
-
-        for (line in lines) {
-            if (line.startsWith("#EXTINF", ignoreCase = true)) {
-                pendingLogo = logoRegex.find(line)?.groupValues?.getOrNull(1)
-                pendingGroup = groupRegex.find(line)?.groupValues?.getOrNull(1)
-                    ?.takeIf { it.isNotBlank() } ?: "General"
-                pendingTitle = line.substringAfterLast(',', "").trim().ifBlank { null }
-            } else if (!line.startsWith("#")) {
-                val resolvedUrl = resolveUrl(baseUrl, line)
-                val title = pendingTitle
-                    ?: resolvedUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Channel ${channels.size + 1}" }
-                channels.add(
-                    M3uChannel(
-                        id = "${channels.size}_$resolvedUrl",
-                        title = title,
-                        url = resolvedUrl,
-                        group = pendingGroup,
-                        logoUrl = pendingLogo,
-                        protocol = detectStreamProtocol(resolvedUrl)
-                    )
-                )
-                pendingTitle = null
-                pendingGroup = "General"
-                pendingLogo = null
-            }
-        }
-        return channels
+    fun parsePlaylistText(
+        rawText: String,
+        fileNameOrUrl: String? = null,
+        baseUrl: String? = null,
+        localAudioIndex: List<AudioTrack> = emptyList(),
+        localVideoIndex: List<VideoItem> = emptyList()
+    ): ParsedPlaylistResult {
+        return PlaylistFileParser.parse(
+            rawText = rawText,
+            fileNameOrUrl = fileNameOrUrl,
+            baseUrl = baseUrl,
+            localAudioIndex = localAudioIndex,
+            localVideoIndex = localVideoIndex
+        )
     }
 
     /**

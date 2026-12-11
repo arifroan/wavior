@@ -1,8 +1,5 @@
 package com.example.ui.screens
 
-import android.provider.OpenableColumns
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,7 +12,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -30,10 +26,8 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,7 +48,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,6 +58,7 @@ import com.example.R
 import com.example.WaviorViewModel
 import com.example.data.detectStreamProtocol
 import com.example.ui.components.LocalNetworkBrowserSection
+import com.example.ui.components.PlaylistImporterSection
 import com.example.ui.components.WaviorHairlineDivider
 import com.example.ui.theme.LocalWaviorColors
 import com.example.ui.theme.WaviorBadgeMonoStyle
@@ -79,26 +73,11 @@ fun StreamScreen(
     bottomContentPadding: Dp
 ) {
     val colors = LocalWaviorColors.current
-    val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
 
     val streamHistory by viewModel.streamHistory.collectAsStateWithLifecycle()
-    val m3uState by viewModel.m3uState.collectAsStateWithLifecycle()
 
     var directUrl by rememberSaveable { mutableStateOf("") }
-    var m3uUrlInput by rememberSaveable { mutableStateOf("") }
-
-    val m3uFilePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            val name = runCatching {
-                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                    ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-            }.getOrNull() ?: "Local Playlist.m3u"
-            viewModel.importLocalM3u(uri, name)
-        }
-    }
 
     val dateFormatter = remember { SimpleDateFormat("MMM d · HH:mm", Locale.US) }
 
@@ -122,7 +101,7 @@ fun StreamScreen(
                 color = colors.textPrimary
             )
             Text(
-                text = "Direct HLS / DASH / MP4 URLs, M3U playlists, and local Wi-Fi DLNA & LAN shares",
+                text = "Direct HLS / DASH / MP4 URLs, M3U & PLS playlists, and local Wi-Fi DLNA & SMB shares",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary
             )
@@ -274,169 +253,9 @@ fun StreamScreen(
             }
         }
 
-        // M3U Playlist Importer Section
+        // Persistent M3U / M3U8 / PLS Playlist Manager Section
         item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(colors.frostedSurface)
-                    .border(0.5.dp, colors.hairline, RoundedCornerShape(16.dp))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("M3U / M3U8 Playlist Importer", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
-                        Text("Parse remote IPTV/radio URLs or local .m3u files", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-                    }
-                    TextButton(
-                        onClick = { viewModel.loadBuiltInSampleM3u() },
-                        modifier = Modifier.testTag("m3u_load_sample")
-                    ) {
-                        Text("Sample", color = colors.accentIndigo)
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = m3uUrlInput,
-                        onValueChange = { m3uUrlInput = it },
-                        placeholder = { Text("Remote .m3u / .m3u8 URL", color = colors.textMuted) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = colors.accentCyan,
-                            unfocusedBorderColor = colors.hairline,
-                            focusedTextColor = colors.textPrimary,
-                            unfocusedTextColor = colors.textPrimary
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("m3u_url_input")
-                    )
-                    Button(
-                        onClick = { viewModel.importRemoteM3u(m3uUrlInput) },
-                        enabled = m3uUrlInput.isNotBlank() && !m3uState.isLoading,
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.accentCyan, contentColor = Color.Black),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.testTag("m3u_import_url")
-                    ) {
-                        Text("Load")
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = { m3uFilePicker.launch(arrayOf("*/*")) },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("m3u_import_file")
-                ) {
-                    Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Import Local .m3u / .m3u8 File")
-                }
-
-                if (m3uState.isLoading) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = colors.accentCyan, strokeWidth = 2.dp)
-                        Text("Parsing playlist…", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-                    }
-                }
-
-                m3uState.error?.let { err ->
-                    Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                }
-
-                if (m3uState.channels.isNotEmpty()) {
-                    val groups = remember(m3uState.channels) {
-                        listOf("All") + m3uState.channels.map { it.group }.distinct()
-                    }
-                    val visibleChannels = remember(m3uState.channels, m3uState.selectedGroup) {
-                        if (m3uState.selectedGroup == "All") m3uState.channels
-                        else m3uState.channels.filter { it.group == m3uState.selectedGroup }
-                    }
-
-                    Text(
-                        text = "${m3uState.playlistName} (${visibleChannels.size} channels)",
-                        style = WaviorBadgeMonoStyle,
-                        color = colors.accentCyan
-                    )
-
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(groups) { grp ->
-                            val selected = m3uState.selectedGroup == grp
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(if (selected) colors.accentCyan.copy(alpha = 0.18f) else Color(0xFF171C28))
-                                    .clickable { viewModel.selectM3uGroup(grp) }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    text = grp,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (selected) colors.accentCyan else colors.textSecondary
-                                )
-                            }
-                        }
-                    }
-
-                    visibleChannels.take(25).forEach { channel ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    viewModel.playerManager.playStream(channel.url, title = channel.title)
-                                }
-                                .padding(vertical = 8.dp, horizontal = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            ProtocolBadge(badge = channel.protocol.badge)
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = channel.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = colors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = channel.group,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textMuted
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    viewModel.playerManager.playStream(channel.url, title = channel.title, audioOnly = true)
-                                }
-                            ) {
-                                Icon(
-                                    Icons.Filled.Headphones,
-                                    contentDescription = "Play channel audio only",
-                                    tint = colors.accentIndigo,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                        WaviorHairlineDivider()
-                    }
-                }
-            }
+            PlaylistImporterSection(viewModel = viewModel)
         }
 
         // Local Network (Live DLNA / UPnP + SMB2/3 Discovery & Hierarchical Browser)

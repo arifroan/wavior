@@ -98,14 +98,37 @@ class WaviorLocalHttpServer(
         val base = baseUrl()
         return """
             #EXTM3U
-            #EXTINF:-1 group-title="OLED Cinema",Neon Horizon (4K HTTP MP4)
+            #PLAYLIST:Wavior Cinema & Radio (M3U)
+            #EXTINF:45 group-title="OLED Cinema",Wavior Studio - Neon Horizon (4K HTTP MP4)
             $base/media/${LocalDemoMediaGenerator.DEMO_CINEMA_FILE}
-            #EXTINF:-1 group-title="OLED Cinema",Obsidian Pulse (1080p HTTP MP4)
+            #EXTINF:35 group-title="OLED Cinema",Wavior Studio - Obsidian Pulse (1080p HTTP MP4)
             $base/media/${LocalDemoMediaGenerator.DEMO_PULSE_FILE}
-            #EXTINF:-1 group-title="Wavior Radio",Midnight Horizon (Lossless Audio)
+            #EXTINF:32 group-title="Wavior Radio",Waveform Sessions - Midnight Horizon (Lossless Audio)
             $base/media/${LocalDemoMediaGenerator.DEMO_RADIO_1_FILE}
-            #EXTINF:-1 group-title="Wavior Radio",Electric Pulse (Lossless Audio)
+            #EXTINF:28 group-title="Wavior Radio",Waveform Sessions - Electric Pulse (Lossless Audio)
             $base/media/${LocalDemoMediaGenerator.DEMO_RADIO_2_FILE}
+        """.trimIndent()
+    }
+
+    fun samplePlsPlaylistText(): String {
+        val base = baseUrl()
+        return """
+            [playlist]
+            PlaylistName=Wavior Hi-Res Radio & Video (PLS)
+            File1=$base/media/${LocalDemoMediaGenerator.DEMO_RADIO_1_FILE}
+            Title1=Waveform Sessions - Midnight Horizon
+            Length1=32
+            Group1=Hi-Res Radio
+            File2=$base/media/${LocalDemoMediaGenerator.DEMO_RADIO_2_FILE}
+            Title2=Waveform Sessions - Electric Pulse
+            Length2=28
+            Group2=Hi-Res Radio
+            File3=$base/media/${LocalDemoMediaGenerator.DEMO_CINEMA_FILE}
+            Title3=Wavior Cinema - Neon Horizon 4K
+            Length3=45
+            Group3=Video Streams
+            NumberOfEntries=3
+            Version=2
         """.trimIndent()
     }
 

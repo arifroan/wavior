@@ -12,10 +12,10 @@ import com.example.data.DecoderPreference
 import com.example.data.DlnaDevice
 import com.example.data.LanBrowseItem
 import com.example.data.LocalDemoMediaGenerator
-import com.example.data.M3uChannel
 import com.example.data.MediaKind
 import com.example.data.MediaStoreRepository
 import com.example.data.NetworkMediaRepository
+import com.example.data.ParsedPlaylistResult
 import com.example.data.SettingsDataStore
 import com.example.data.ShareProtocol
 import com.example.data.SmbConnectionConfig
@@ -27,6 +27,9 @@ import com.example.data.VideoItem
 import com.example.data.VideoSortOption
 import com.example.data.WaviorLocalHttpServer
 import com.example.data.local.HiddenFolderEntity
+import com.example.data.local.ImportedPlaylistEntity
+import com.example.data.local.ImportedPlaylistItemEntity
+import com.example.data.local.ImportedPlaylistWithItems
 import com.example.data.local.NetworkShareEntity
 import com.example.data.local.PlaybackProgressEntity
 import com.example.data.local.PlaylistEntity
@@ -72,11 +75,18 @@ data class LanBrowserState(
     val errorMessage: String? = null
 )
 
-data class M3uState(
+enum class PlaylistMediaFilter(val label: String) {
+    ALL("All"),
+    VIDEO("Video"),
+    AUDIO("Audio")
+}
+
+data class PlaylistImportState(
     val isLoading: Boolean = false,
-    val playlistName: String? = null,
-    val channels: List<M3uChannel> = emptyList(),
+    val selectedPlaylistId: Long? = null,
     val selectedGroup: String = "All",
+    val mediaFilter: PlaylistMediaFilter = PlaylistMediaFilter.ALL,
+    val searchQuery: String = "",
     val error: String? = null
 )
 
@@ -131,6 +141,11 @@ class WaviorViewModel(application: Application) : AndroidViewModel(application) 
         .observeShares()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
 
+    val importedPlaylists: StateFlow<List<ImportedPlaylistWithItems>> = database
+        .importedPlaylistDao()
+        .observeImportedPlaylists()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+
     private val _videos = MutableStateFlow<List<VideoItem>>(emptyList())
     val videos: StateFlow<List<VideoItem>> = _videos.asStateFlow()
 
@@ -158,8 +173,8 @@ class WaviorViewModel(application: Application) : AndroidViewModel(application) 
     private val _musicSearchQuery = MutableStateFlow("")
     val musicSearchQuery: StateFlow<String> = _musicSearchQuery.asStateFlow()
 
-    private val _m3uState = MutableStateFlow(M3uState())
-    val m3uState: StateFlow<M3uState> = _m3uState.asStateFlow()
+    private val _playlistImportState = MutableStateFlow(PlaylistImportState())
+    val playlistImportState: StateFlow<PlaylistImportState> = _playlistImportState.asStateFlow()
 
     private val _lanState = MutableStateFlow(LanBrowserState())
     val lanState: StateFlow<LanBrowserState> = _lanState.asStateFlow()
@@ -327,58 +342,469 @@ class WaviorViewModel(application: Application) : AndroidViewModel(application) 
         playerManager.playAudioQueue(tracks, startIndex = 0, shuffle = shuffle)
     }
 
-    // Stream & M3U
-    fun importRemoteM3u(url: String) {
+    // Unified M3U / M3U8 / PLS Playlist Importer & Persistent Manager
+    fun importRemotePlaylist(url: String, customName: String? = null) {
         val trimmed = url.trim()
         if (trimmed.isBlank()) return
         viewModelScope.launch {
-            _m3uState.update { it.copy(isLoading = true, error = null) }
-            val result = networkRepo.parseRemoteM3u(trimmed)
-            result.onSuccess { channels ->
-                _m3uState.value = M3uState(
-                    isLoading = false,
-                    playlistName = trimmed.substringAfterLast('/').ifBlank { "Remote M3U" },
-                    channels = channels,
-                    selectedGroup = "All",
-                    error = if (channels.isEmpty()) "No playable channels found in playlist" else null
+            _playlistImportState.update { it.copy(isLoading = true, error = null) }
+            val result = networkRepo.parseRemotePlaylist(
+                url = trimmed,
+                localAudioIndex = _audioTracks.value,
+                localVideoIndex = _videos.value
+            )
+            result.onSuccess { parsed ->
+                if (parsed.entries.isEmpty()) {
+                    _playlistImportState.update {
+                        it.copy(isLoading = false, error = "No playable entries found in remote playlist")
+                    }
+                    return@onSuccess
+                }
+                val fallbackName = trimmed.substringAfterLast('/').substringBefore('?')
+                    .substringBeforeLast('.').ifBlank { "Remote ${parsed.format.badge}" }
+                val finalName = customName?.trim()?.takeIf { it.isNotBlank() }
+                    ?: parsed.suggestedName
+                    ?: fallbackName
+                val newId = persistImportedPlaylist(
+                    name = finalName,
+                    sourceType = "REMOTE",
+                    sourceUri = trimmed,
+                    parsed = parsed
                 )
+                _playlistImportState.value = PlaylistImportState(
+                    isLoading = false,
+                    selectedPlaylistId = newId,
+                    selectedGroup = "All",
+                    mediaFilter = PlaylistMediaFilter.ALL,
+                    searchQuery = ""
+                )
+                showMessage("Imported \"$finalName\" (${parsed.entries.size} items · ${parsed.format.badge})")
             }.onFailure { err ->
-                _m3uState.update { it.copy(isLoading = false, error = err.message ?: "Failed to load M3U") }
+                _playlistImportState.update {
+                    it.copy(isLoading = false, error = err.message ?: "Failed to fetch playlist")
+                }
             }
         }
     }
 
-    fun importLocalM3u(uri: Uri, displayName: String) {
+    fun importLocalPlaylist(
+        uri: Uri,
+        displayName: String,
+        alsoSaveToMusicPlaylists: Boolean = false
+    ) {
         viewModelScope.launch {
-            _m3uState.update { it.copy(isLoading = true, error = null) }
-            val result = networkRepo.parseLocalM3u(uri)
-            result.onSuccess { channels ->
-                _m3uState.value = M3uState(
-                    isLoading = false,
-                    playlistName = displayName,
-                    channels = channels,
-                    selectedGroup = "All",
-                    error = if (channels.isEmpty()) "No playable entries found in $displayName" else null
+            _playlistImportState.update { it.copy(isLoading = true, error = null) }
+            val result = networkRepo.parseLocalPlaylist(
+                uri = uri,
+                fileName = displayName,
+                localAudioIndex = _audioTracks.value,
+                localVideoIndex = _videos.value
+            )
+            result.onSuccess { parsed ->
+                if (parsed.entries.isEmpty()) {
+                    _playlistImportState.update {
+                        it.copy(isLoading = false, error = "No playable entries found in $displayName")
+                    }
+                    return@onSuccess
+                }
+                val cleanName = parsed.suggestedName
+                    ?: displayName.substringBeforeLast('.').ifBlank { displayName }
+                val newId = persistImportedPlaylist(
+                    name = cleanName,
+                    sourceType = "LOCAL",
+                    sourceUri = uri.toString(),
+                    parsed = parsed
                 )
+                if (alsoSaveToMusicPlaylists) {
+                    saveParsedEntriesToMusicPlaylist(cleanName, parsed)
+                }
+                _playlistImportState.value = PlaylistImportState(
+                    isLoading = false,
+                    selectedPlaylistId = newId,
+                    selectedGroup = "All",
+                    mediaFilter = PlaylistMediaFilter.ALL,
+                    searchQuery = ""
+                )
+                val suffix = if (alsoSaveToMusicPlaylists) " & added to Music Playlists" else ""
+                showMessage("Imported \"$cleanName\" (${parsed.entries.size} items · ${parsed.format.badge})$suffix")
             }.onFailure { err ->
-                _m3uState.update { it.copy(isLoading = false, error = err.message ?: "Failed to read file") }
+                _playlistImportState.update {
+                    it.copy(isLoading = false, error = err.message ?: "Failed to read playlist file")
+                }
             }
         }
     }
 
     fun loadBuiltInSampleM3u() {
-        val sampleM3u = localHttpServer.sampleM3uPlaylistText()
-        val parsed = networkRepo.parseM3uContent(sampleM3u)
-        _m3uState.value = M3uState(
-            isLoading = false,
-            playlistName = "Wavior Local HTTP Sample Playlist",
-            channels = parsed,
-            selectedGroup = "All"
-        )
+        viewModelScope.launch {
+            val sampleText = localHttpServer.sampleM3uPlaylistText()
+            val parsed = networkRepo.parsePlaylistText(
+                rawText = sampleText,
+                fileNameOrUrl = "wavior_sample.m3u",
+                localAudioIndex = _audioTracks.value,
+                localVideoIndex = _videos.value
+            )
+            val name = parsed.suggestedName ?: "Wavior Cinema & Radio (M3U)"
+            val newId = persistImportedPlaylist(
+                name = name,
+                sourceType = "LOCAL",
+                sourceUri = "sample://wavior_sample.m3u",
+                parsed = parsed
+            )
+            _playlistImportState.value = PlaylistImportState(
+                isLoading = false,
+                selectedPlaylistId = newId,
+                selectedGroup = "All"
+            )
+            showMessage("Loaded sample M3U playlist (${parsed.entries.size} items)")
+        }
     }
 
-    fun selectM3uGroup(group: String) {
-        _m3uState.update { it.copy(selectedGroup = group) }
+    fun loadBuiltInSamplePls() {
+        viewModelScope.launch {
+            val sampleText = localHttpServer.samplePlsPlaylistText()
+            val parsed = networkRepo.parsePlaylistText(
+                rawText = sampleText,
+                fileNameOrUrl = "wavior_radio.pls",
+                localAudioIndex = _audioTracks.value,
+                localVideoIndex = _videos.value
+            )
+            val name = parsed.suggestedName ?: "Wavior Hi-Res Radio & Video (PLS)"
+            val newId = persistImportedPlaylist(
+                name = name,
+                sourceType = "LOCAL",
+                sourceUri = "sample://wavior_radio.pls",
+                parsed = parsed
+            )
+            _playlistImportState.value = PlaylistImportState(
+                isLoading = false,
+                selectedPlaylistId = newId,
+                selectedGroup = "All"
+            )
+            showMessage("Loaded sample PLS playlist (${parsed.entries.size} items)")
+        }
+    }
+
+    fun refreshImportedPlaylist(playlistWithItems: ImportedPlaylistWithItems) {
+        val meta = playlistWithItems.playlist
+        viewModelScope.launch {
+            _playlistImportState.update { it.copy(isLoading = true, error = null) }
+            val result = when {
+                meta.sourceType == "REMOTE" -> networkRepo.parseRemotePlaylist(
+                    url = meta.sourceUri,
+                    localAudioIndex = _audioTracks.value,
+                    localVideoIndex = _videos.value
+                )
+                meta.sourceUri == "sample://wavior_sample.m3u" -> Result.success(
+                    networkRepo.parsePlaylistText(
+                        localHttpServer.sampleM3uPlaylistText(),
+                        "wavior_sample.m3u",
+                        localAudioIndex = _audioTracks.value,
+                        localVideoIndex = _videos.value
+                    )
+                )
+                meta.sourceUri == "sample://wavior_radio.pls" -> Result.success(
+                    networkRepo.parsePlaylistText(
+                        localHttpServer.samplePlsPlaylistText(),
+                        "wavior_radio.pls",
+                        localAudioIndex = _audioTracks.value,
+                        localVideoIndex = _videos.value
+                    )
+                )
+                meta.sourceUri.startsWith("content://") -> networkRepo.parseLocalPlaylist(
+                    uri = Uri.parse(meta.sourceUri),
+                    fileName = meta.name,
+                    localAudioIndex = _audioTracks.value,
+                    localVideoIndex = _videos.value
+                )
+                else -> Result.failure(IllegalStateException("This local playlist cannot be refreshed automatically"))
+            }
+
+            result.onSuccess { parsed ->
+                if (parsed.entries.isNotEmpty()) {
+                    val entities = parsed.entries.mapIndexed { idx, entry ->
+                        ImportedPlaylistItemEntity(
+                            playlistId = meta.id,
+                            orderIndex = idx,
+                            title = entry.title,
+                            artist = entry.artist,
+                            url = entry.url,
+                            groupName = entry.group,
+                            logoUrl = entry.logoUrl,
+                            durationMs = entry.durationMs,
+                            protocol = entry.protocol.badge,
+                            isAudio = entry.isAudio,
+                            isLocalSource = entry.isLocalSource
+                        )
+                    }
+                    database.importedPlaylistDao().replacePlaylistItems(
+                        playlistId = meta.id,
+                        format = parsed.format.badge,
+                        items = entities
+                    )
+                    showMessage("Refreshed \"${meta.name}\" (${entities.size} items)")
+                } else {
+                    _playlistImportState.update { it.copy(error = "Refresh returned no playable entries") }
+                }
+                _playlistImportState.update { it.copy(isLoading = false) }
+            }.onFailure { err ->
+                _playlistImportState.update {
+                    it.copy(isLoading = false, error = err.message ?: "Refresh failed")
+                }
+            }
+        }
+    }
+
+    fun renameImportedPlaylist(playlistId: Long, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isBlank()) return
+        viewModelScope.launch {
+            database.importedPlaylistDao().renamePlaylist(playlistId, trimmed)
+            showMessage("Renamed playlist to \"$trimmed\"")
+        }
+    }
+
+    fun deleteImportedPlaylist(playlistId: Long) {
+        viewModelScope.launch {
+            database.importedPlaylistDao().deletePlaylist(playlistId)
+            _playlistImportState.update { state ->
+                if (state.selectedPlaylistId == playlistId) {
+                    state.copy(selectedPlaylistId = null, selectedGroup = "All", searchQuery = "")
+                } else {
+                    state
+                }
+            }
+            showMessage("Playlist deleted")
+        }
+    }
+
+    fun removeImportedPlaylistItem(itemId: Long) {
+        viewModelScope.launch {
+            database.importedPlaylistDao().deleteItem(itemId)
+        }
+    }
+
+    fun selectImportedPlaylist(playlistId: Long?) {
+        _playlistImportState.update {
+            it.copy(
+                selectedPlaylistId = playlistId,
+                selectedGroup = "All",
+                mediaFilter = PlaylistMediaFilter.ALL,
+                searchQuery = "",
+                error = null
+            )
+        }
+    }
+
+    fun selectImportedGroup(group: String) {
+        _playlistImportState.update { it.copy(selectedGroup = group) }
+    }
+
+    fun setImportedMediaFilter(filter: PlaylistMediaFilter) {
+        _playlistImportState.update { it.copy(mediaFilter = filter) }
+    }
+
+    fun setImportedSearchQuery(query: String) {
+        _playlistImportState.update { it.copy(searchQuery = query) }
+    }
+
+    fun playImportedPlaylistItem(
+        item: ImportedPlaylistItemEntity,
+        visibleItems: List<ImportedPlaylistItemEntity>,
+        playlistName: String,
+        forceAudioOnly: Boolean = false
+    ) {
+        if (forceAudioOnly || item.isAudio) {
+            val queueSource = if (forceAudioOnly) visibleItems else visibleItems.filter { it.isAudio }.ifEmpty { listOf(item) }
+            val startIdx = queueSource.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+            val tracks = queueSource.mapIndexed { idx, entry ->
+                AudioTrack(
+                    id = entry.id,
+                    title = entry.title,
+                    artist = entry.artist.ifBlank { entry.groupName },
+                    album = playlistName,
+                    albumId = idx.toLong(),
+                    uri = entry.url,
+                    artworkUri = entry.logoUrl,
+                    durationMs = entry.durationMs,
+                    folderName = entry.groupName,
+                    dateAddedSec = System.currentTimeMillis() / 1000L,
+                    sizeBytes = 0L
+                )
+            }
+            playerManager.playAudioQueue(tracks, startIndex = startIdx, shuffle = false)
+            if (!item.isLocalSource) {
+                viewModelScope.launch {
+                    database.streamHistoryDao().upsertStream(
+                        StreamHistoryEntity(
+                            url = item.url,
+                            title = item.title,
+                            protocol = item.protocol,
+                            lastPlayedAt = System.currentTimeMillis(),
+                            audioOnly = true
+                        )
+                    )
+                }
+            }
+        } else {
+            val videoItems = visibleItems.filter { !it.isAudio }.ifEmpty { listOf(item) }
+            val converted = videoItems.map { entry ->
+                VideoItem(
+                    id = entry.id,
+                    title = entry.title,
+                    uri = entry.url,
+                    folderName = playlistName,
+                    durationMs = entry.durationMs,
+                    width = 1920,
+                    height = 1080,
+                    sizeBytes = 0L,
+                    mimeType = "video/*",
+                    dateAddedSec = System.currentTimeMillis() / 1000L,
+                    thumbnailUri = entry.logoUrl
+                )
+            }
+            val selected = converted.firstOrNull { it.id == item.id } ?: converted.first()
+            playerManager.playVideo(selected, playlist = converted)
+            if (!item.isLocalSource) {
+                viewModelScope.launch {
+                    database.streamHistoryDao().upsertStream(
+                        StreamHistoryEntity(
+                            url = item.url,
+                            title = item.title,
+                            protocol = item.protocol,
+                            lastPlayedAt = System.currentTimeMillis(),
+                            audioOnly = false
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun playImportedPlaylistAll(
+        playlist: ImportedPlaylistWithItems,
+        audioOnly: Boolean,
+        shuffle: Boolean = false
+    ) {
+        val items = playlist.orderedItems
+        if (items.isEmpty()) {
+            showMessage("Playlist has no playable items")
+            return
+        }
+        if (audioOnly) {
+            val tracks = items.mapIndexed { idx, entry ->
+                AudioTrack(
+                    id = entry.id,
+                    title = entry.title,
+                    artist = entry.artist.ifBlank { entry.groupName },
+                    album = playlist.playlist.name,
+                    albumId = idx.toLong(),
+                    uri = entry.url,
+                    artworkUri = entry.logoUrl,
+                    durationMs = entry.durationMs,
+                    folderName = entry.groupName,
+                    dateAddedSec = System.currentTimeMillis() / 1000L,
+                    sizeBytes = 0L
+                )
+            }
+            playerManager.playAudioQueue(tracks, startIndex = 0, shuffle = shuffle)
+        } else {
+            val candidates = items.filter { !it.isAudio }.ifEmpty { items }
+            val videos = candidates.map { entry ->
+                VideoItem(
+                    id = entry.id,
+                    title = entry.title,
+                    uri = entry.url,
+                    folderName = playlist.playlist.name,
+                    durationMs = entry.durationMs,
+                    width = 1920,
+                    height = 1080,
+                    sizeBytes = 0L,
+                    mimeType = "video/*",
+                    dateAddedSec = System.currentTimeMillis() / 1000L,
+                    thumbnailUri = entry.logoUrl
+                )
+            }
+            val ordered = if (shuffle) videos.shuffled() else videos
+            playerManager.playVideo(ordered.first(), playlist = ordered)
+        }
+    }
+
+    fun saveImportedToMusicPlaylist(playlistWithItems: ImportedPlaylistWithItems) {
+        val items = playlistWithItems.orderedItems
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            val newPlaylistId = database.playlistDao().insertPlaylist(
+                PlaylistEntity(name = playlistWithItems.playlist.name)
+            )
+            val audioCandidates = items.filter { it.isAudio }.ifEmpty { items }
+            val tracks = audioCandidates.map { entry ->
+                PlaylistTrackEntity(
+                    playlistId = newPlaylistId,
+                    trackUri = entry.url,
+                    title = entry.title,
+                    artist = entry.artist.ifBlank { entry.groupName },
+                    album = playlistWithItems.playlist.name,
+                    artworkUri = entry.logoUrl,
+                    durationMs = entry.durationMs
+                )
+            }
+            database.playlistDao().insertTracks(tracks)
+            showMessage("Saved ${tracks.size} tracks to Music Playlists as \"${playlistWithItems.playlist.name}\"")
+        }
+    }
+
+    private suspend fun persistImportedPlaylist(
+        name: String,
+        sourceType: String,
+        sourceUri: String,
+        parsed: ParsedPlaylistResult
+    ): Long {
+        val playlistId = database.importedPlaylistDao().insertPlaylist(
+            ImportedPlaylistEntity(
+                name = name,
+                format = parsed.format.badge,
+                sourceType = sourceType,
+                sourceUri = sourceUri
+            )
+        )
+        val itemEntities = parsed.entries.mapIndexed { idx, entry ->
+            ImportedPlaylistItemEntity(
+                playlistId = playlistId,
+                orderIndex = idx,
+                title = entry.title,
+                artist = entry.artist,
+                url = entry.url,
+                groupName = entry.group,
+                logoUrl = entry.logoUrl,
+                durationMs = entry.durationMs,
+                protocol = entry.protocol.badge,
+                isAudio = entry.isAudio,
+                isLocalSource = entry.isLocalSource
+            )
+        }
+        database.importedPlaylistDao().insertItems(itemEntities)
+        return playlistId
+    }
+
+    private suspend fun saveParsedEntriesToMusicPlaylist(
+        name: String,
+        parsed: ParsedPlaylistResult
+    ) {
+        val playlistId = database.playlistDao().insertPlaylist(PlaylistEntity(name = name))
+        val audioEntries = parsed.entries.filter { it.isAudio }.ifEmpty { parsed.entries }
+        val tracks = audioEntries.map { entry ->
+            PlaylistTrackEntity(
+                playlistId = playlistId,
+                trackUri = entry.url,
+                title = entry.title,
+                artist = entry.artist.ifBlank { entry.group },
+                album = name,
+                artworkUri = entry.logoUrl,
+                durationMs = entry.durationMs
+            )
+        }
+        database.playlistDao().insertTracks(tracks)
     }
 
     fun deleteStreamHistoryEntry(url: String) {

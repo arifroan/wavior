@@ -12,9 +12,11 @@ import androidx.room.RoomDatabase
         PlaylistTrackEntity::class,
         StreamHistoryEntity::class,
         HiddenFolderEntity::class,
-        NetworkShareEntity::class
+        NetworkShareEntity::class,
+        ImportedPlaylistEntity::class,
+        ImportedPlaylistItemEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class WaviorDatabase : RoomDatabase() {
@@ -23,6 +25,7 @@ abstract class WaviorDatabase : RoomDatabase() {
     abstract fun streamHistoryDao(): StreamHistoryDao
     abstract fun hiddenFolderDao(): HiddenFolderDao
     abstract fun networkShareDao(): NetworkShareDao
+    abstract fun importedPlaylistDao(): ImportedPlaylistDao
 
     companion object {
         @Volatile

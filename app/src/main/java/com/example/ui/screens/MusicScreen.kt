@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -118,6 +119,22 @@ fun MusicScreen(
     var selectedPlaylistId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var trackPendingPlaylistAdd by remember { mutableStateOf<AudioTrack?>(null) }
+
+    val importMusicPlaylistLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val name = runCatching {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            }.getOrNull() ?: "Imported Playlist.m3u"
+            viewModel.importLocalPlaylist(
+                uri = uri,
+                displayName = name,
+                alsoSaveToMusicPlaylists = true
+            )
+        }
+    }
 
     val openAudioLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -406,6 +423,7 @@ fun MusicScreen(
                     playlists = playlists,
                     bottomPadding = bottomContentPadding,
                     onCreateNew = { showCreatePlaylistDialog = true },
+                    onImportPlaylistFile = { importMusicPlaylistLauncher.launch(arrayOf("*/*")) },
                     onOpenPlaylist = { selectedPlaylistId = it.playlist.id },
                     onPlayPlaylist = { viewModel.playPlaylist(it) },
                     onDeletePlaylist = { viewModel.deletePlaylist(it.playlist.id) }
@@ -810,6 +828,7 @@ private fun PlaylistsListContent(
     playlists: List<PlaylistWithTracks>,
     bottomPadding: Dp,
     onCreateNew: () -> Unit,
+    onImportPlaylistFile: () -> Unit,
     onOpenPlaylist: (PlaylistWithTracks) -> Unit,
     onPlayPlaylist: (PlaylistWithTracks) -> Unit,
     onDeletePlaylist: (PlaylistWithTracks) -> Unit
@@ -822,21 +841,45 @@ private fun PlaylistsListContent(
     ) {
         item {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(colors.accentCyan.copy(alpha = 0.12f))
-                    .border(0.5.dp, colors.accentCyan.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                    .clickable(onClick = onCreateNew)
-                    .padding(16.dp)
-                    .testTag("create_playlist_button"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(Icons.Filled.Add, contentDescription = null, tint = colors.accentCyan)
-                Column {
-                    Text("Create Playlist", style = MaterialTheme.typography.titleMedium, color = colors.accentCyan)
-                    Text("Stored locally in Room database", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(colors.accentCyan.copy(alpha = 0.12f))
+                        .border(0.5.dp, colors.accentCyan.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .clickable(onClick = onCreateNew)
+                        .padding(horizontal = 14.dp, vertical = 14.dp)
+                        .testTag("create_playlist_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null, tint = colors.accentCyan)
+                    Column {
+                        Text("New Playlist", style = MaterialTheme.typography.titleSmall, color = colors.accentCyan)
+                        Text("Local Room mix", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(colors.accentIndigo.copy(alpha = 0.14f))
+                        .border(0.5.dp, colors.accentIndigo.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .clickable(onClick = onImportPlaylistFile)
+                        .padding(horizontal = 14.dp, vertical = 14.dp)
+                        .testTag("music_import_m3u_pls_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Filled.UploadFile, contentDescription = null, tint = colors.accentIndigo)
+                    Column {
+                        Text("Import M3U/PLS", style = MaterialTheme.typography.titleSmall, color = colors.accentIndigo)
+                        Text("Local .m3u / .pls", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                    }
                 }
             }
         }
